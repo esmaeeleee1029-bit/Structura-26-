@@ -36,6 +36,7 @@ import com.structura.app.domain.analysis.StructuralAnalysisEngine
 import com.structura.app.domain.analysis.UniformLoadOnSpan
 import com.structura.app.domain.code.DesignCodeStandard
 import com.structura.app.domain.code.RebarCalculatorEngine
+import com.structura.app.domain.code.ShearLinkCalculator
 import com.structura.app.domain.code.StructuralDesignBridge
 
 class MainActivity : ComponentActivity() {
@@ -57,7 +58,6 @@ fun StructuraInteractiveWorkspace() {
     var selectedBeamType by remember { mutableStateOf(BeamType.CONTINUOUS) }
     var selectedSlabType by remember { mutableStateOf(SlabType.RIBBED_HOLLOW_BLOCK) }
 
-    // مدخلات قابلة للتعديل من المستخدم
     var spanLengthInput by remember { mutableStateOf("6.0") }
     var loadKnPerMInput by remember { mutableStateOf("28.0") }
     var beamWidthMmInput by remember { mutableStateOf("300") }
@@ -75,6 +75,7 @@ fun StructuraInteractiveWorkspace() {
     val analysisEngine = remember { StructuralAnalysisEngine() }
     val designBridge = remember { StructuralDesignBridge() }
     val rebarEngine = remember { RebarCalculatorEngine() }
+    val shearLinkCalculator = remember { ShearLinkCalculator() }
 
     // 1. الكمرة
     val spanList = remember(selectedBeamType, spanLengthM) {
@@ -143,6 +144,19 @@ fun StructuraInteractiveWorkspace() {
             preferredDiameterMm = 16,
             minBars = 4,
             elementWidthMm = 350.0
+        )
+    }
+    val columnLinks = remember(selectedCode, steel, columnDesign) {
+        shearLinkCalculator.calculateLinkSpacing(
+            code = selectedCode,
+            steel = steel,
+            shearForceKn = columnDesign.designMomentKnM / 3.6,
+            concreteShearCapacityKn = 90.0,
+            widthMm = 350.0,
+            effectiveDepthMm = 300.0,
+            linkDiameterMm = 8,
+            numberOfLegs = 2,
+            linksRequiredByCode = true
         )
     }
 
@@ -216,7 +230,6 @@ fun StructuraInteractiveWorkspace() {
         Text("Structura — منصة التحليل والتصميم الإنشائي", style = MaterialTheme.typography.titleLarge)
         Text("المواد: ${concrete.codeName} | ${steel.gradeName}", style = MaterialTheme.typography.bodyMedium)
 
-        // حقول الإدخال
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = spanLengthInput,
@@ -255,7 +268,6 @@ fun StructuraInteractiveWorkspace() {
             )
         }
 
-        // اختيار الكود الهندسي
         Text("الكود الهندسي:", style = MaterialTheme.typography.titleMedium)
         Row(
             modifier = Modifier
@@ -277,7 +289,6 @@ fun StructuraInteractiveWorkspace() {
             }
         }
 
-        // اختيار نوع الكمرة
         Text("نوع الكمرة:", style = MaterialTheme.typography.titleMedium)
         Row(
             modifier = Modifier
@@ -299,9 +310,8 @@ fun StructuraInteractiveWorkspace() {
             }
         }
 
-        // بطاقة الكمرة مع التسليح
         Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("الكمرة: ${selectedBeamType.arabicName}", style = MaterialTheme.typography.titleMedium)
                 beamDesigns.forEach { spanDesign ->
                     val bars = rebarEngine.selectBarsForMember(
@@ -310,15 +320,26 @@ fun StructuraInteractiveWorkspace() {
                         minBars = 2,
                         elementWidthMm = beamWidthMm
                     )
+                    val links = shearLinkCalculator.calculateLinkSpacing(
+                        code = selectedCode,
+                        steel = steel,
+                        shearForceKn = spanDesign.governingShearKn,
+                        concreteShearCapacityKn = 75.0,
+                        widthMm = beamWidthMm,
+                        effectiveDepthMm = beamEffDepthMm,
+                        linkDiameterMm = 8,
+                        numberOfLegs = 2,
+                        linksRequiredByCode = spanDesign.needsCompressionSteelOrStirrups
+                    )
                     Text(
                         "بحر ${spanDesign.spanIndex + 1}: M=${"%.1f".format(spanDesign.governingMomentKnM)} kN.m, " +
                             "V=${"%.1f".format(spanDesign.governingShearKn)} kN → ${bars.summaryText}"
                     )
+                    Text("الكانات: ${links.summaryText}", style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
 
-        // بطاقة العمود مع التسليح
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("العمود", style = MaterialTheme.typography.titleMedium)
@@ -326,10 +347,10 @@ fun StructuraInteractiveWorkspace() {
                     "النحافة: ${"%.1f".format(columnDesign.slendernessRatio)} | " +
                         "العزم المكبّر: ${"%.1f".format(columnDesign.designMomentKnM)} kN.m → ${columnBars.summaryText}"
                 )
+                Text("الكانات: ${columnLinks.summaryText}", style = MaterialTheme.typography.bodyMedium)
             }
         }
 
-        // اختيار نوع البلاطة
         Text("نوع البلاطة:", style = MaterialTheme.typography.titleMedium)
         Row(
             modifier = Modifier
@@ -351,7 +372,6 @@ fun StructuraInteractiveWorkspace() {
             }
         }
 
-        // بطاقة البلاطة مع التسليح
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("البلاطة: ${slabAnalysis.slabType.arabicName}", style = MaterialTheme.typography.titleMedium)
@@ -363,7 +383,6 @@ fun StructuraInteractiveWorkspace() {
             }
         }
 
-        // بطاقة القاعدة المنفصلة مع التسليح
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("القاعدة المنفصلة", style = MaterialTheme.typography.titleMedium)
