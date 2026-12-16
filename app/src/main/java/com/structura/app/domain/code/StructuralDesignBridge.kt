@@ -2,8 +2,12 @@ package com.structura.app.domain.code
 
 import com.structura.app.domain.analysis.BeamAnalysisResult
 import com.structura.app.domain.analysis.ColumnAnalysisResult
+import com.structura.app.domain.analysis.FootingAnalysisResult
+import com.structura.app.domain.analysis.SlabAnalysisResult
 import com.structura.app.domain.model.ConcreteClass
 import com.structura.app.domain.model.SteelGrade
+import kotlin.math.max
+import kotlin.math.pow
 
 enum class DesignCodeStandard {
     EUROCODE_2,
@@ -31,6 +35,23 @@ data class ColumnDesignSummary(
     val slendernessRatio: Double,
     val momentMagnifier: Double,
     val governingFlexuralSteelMm2: Double,
+    val notes: String
+)
+
+data class SlabDesignSummary(
+    val codeUsed: DesignCodeStandard,
+    val slabThicknessMm: Double,
+    val shortDirectionSteelMm2PerM: Double,
+    val longDirectionSteelMm2PerM: Double,
+    val notes: String
+)
+
+data class FootingDesignSummary(
+    val codeUsed: DesignCodeStandard,
+    val footingThicknessMm: Double,
+    val longitudinalSteelMm2: Double,
+    val transverseSteelMm2: Double,
+    val isSafeOverall: Boolean,
     val notes: String
 )
 
@@ -107,7 +128,7 @@ class StructuralDesignBridge(
                         requiredTensionSteelMm2 = flex.requiredTensionSteelMm2,
                         minTensionSteelMm2 = flex.minTensionSteelMm2,
                         finalTensionSteelMm2 = flex.finalTensionSteelMm2,
-                        needsCompressionSteelOrStirrups = flex.isCompressionSteelRequired || shear.isShearLinksRequired,
+                        needsCompressionSteelOrStirrups = flex.isCompressionReinforcementRequired || shear.isShearLinksRequired,
                         notes = "BS8110: K=${"%.3f".format(flex.kValue)}, vc=${"%.2f".format(shear.concreteShearStressVcMPa)}MPa"
                     )
                 }
@@ -199,5 +220,140 @@ class StructuralDesignBridge(
                 )
             }
         }
+    }
+
+    /**
+     * تصميم تسليح البلاطة لكل متر عرض (mm^2/m) وفق الكود المختار
+     */
+    fun designSlabFromAnalysis(
+        code: DesignCodeStandard,
+        slabAnalysis: SlabAnalysisResult,
+        concrete: ConcreteClass,
+        steel: SteelGrade,
+        factoredLoadKnPerM2: Double,
+        shortSpanMeters: Double,
+        coverMm: Double = 25.0
+    ): SlabDesignSummary {
+        val hMm = max(100.0, slabAnalysis.suggestedMinThicknessMm)
+        val dMm = max(60.0, hMm - coverMm - 8.0)
+        val lShort = max(0.5, shortSpanMeters)
+        val wU = max(0.0, factoredLoadKnPerM2)
+
+        val mShortKnM = slabAnalysis.shortSpanMomentFactor * wU * lShort.pow(2)
+        val mLongKnM = slabAnalysis.longSpanMomentFactor * wU * lShort.pow(2)
+
+        val asShort = flexAreaForStripMeter(code, concrete, steel, mShortKnM, dMm)
+        val asLong = if (slabAnalysis.longSpanMomentFactor > 0.0) {
+            flexAreaForStripMeter(code, concrete, steel, mLongKnM, max(50.0, dMm - 10.0))
+        } else {
+            minSteelForStripMeter(code, concrete, steel, hMm, dMm)
+        }
+
+        return SlabDesignSummary(
+            codeUsed = code,
+            slabThicknessMm = hMm,
+            shortDirectionSteelMm2PerM = asShort,
+            longDirectionSteelMm2PerM = asLong,
+            notes = "${slabAnalysis.slabType.arabicName} (h=${"%.0f".format(hMm)}mm)"
+        )
+    }
+
+    /**
+     * تصميم تسليح قاعدة منفصلة في الاتجاهين الطولي والعرضي وفق الكود المختار
+     */
+    fun designFootingFromAnalysis(
+        code: DesignCodeStandard,
+        footingAnalysis: FootingAnalysisResult,
+        concrete: ConcreteClass,
+        steel: SteelGrade,
+        footingThicknessMm: Double,
+        columnWidthMm: Double,
+        columnDepthMm: Double,
+        coverMm: Double = 50.0
+    ): FootingDesignSummary {
+        val hMm = max(250.0, footingThicknessMm)
+        val dMm = max(150.0, hMm - coverMm - 16.0)
+        val lM = max(0.5, footingAnalysis.providedLengthM)
+        val wM = max(0.5, footingAnalysis.providedWidthM)
+        val cColL = max(0.15, columnDepthMm / 1000.0)
+        val cColW = max(0.15, columnWidthMm / 1000.0)
+
+        val cantileverL = max(0.0, (lM - cColL) / 2.0)
+        val cantileverW = max(0.0, (wM - cColW) / 2.0)
+        val qMax = max(0.0, footingAnalysis.maxSoilPressureKpa)
+
+        // عزم الكابولي للقاعدة لكل متر عرض ثم ضربه في عرض القاعدة المقابل
+        val mxKnM = (qMax * cantileverL.pow(2) / 2.0) * wM
+        val myKnM = (qMax * cantileverW.pow(2) / 2.0) * lM
+
+        val asLong = flexAreaForWidthMm(code, concrete, steel, mxKnM, widthMm = wM * 1000.0, dMm = dMm)
+        val asTrans = flexAreaForWidthMm(code, concrete, steel, myKnM, widthMm = lM * 1000.0, dMm = dMm)
+
+        val isOverallSafe = footingAnalysis.isSoilBearingSafe
+
+        return FootingDesignSummary(
+            codeUsed = code,
+            footingThicknessMm = hMm,
+            longitudinalSteelMm2 = asLong,
+            transverseSteelMm2 = asTrans,
+            isSafeOverall = isOverallSafe,
+            notes = if (isOverallSafe) "إجهاد التربة محقق" else "تحذير: تجاوز قدرة تحمل التربة"
+        )
+    }
+
+    private fun flexAreaForStripMeter(
+        code: DesignCodeStandard,
+        concrete: ConcreteClass,
+        steel: SteelGrade,
+        momentKnM: Double,
+        dMm: Double
+    ): Double = flexAreaForWidthMm(code, concrete, steel, momentKnM, widthMm = 1000.0, dMm = dMm)
+
+    private fun minSteelForStripMeter(
+        code: DesignCodeStandard,
+        concrete: ConcreteClass,
+        steel: SteelGrade,
+        hMm: Double,
+        dMm: Double
+    ): Double = when (code) {
+        DesignCodeStandard.EUROCODE_2 -> eurocode2.minimumTensionSteelAreaMm2(concrete, steel, 1000.0, dMm)
+        DesignCodeStandard.BS_8110 -> bs8110.minimumTensionSteelAreaMm2(steel, 1000.0, dMm)
+        DesignCodeStandard.ACI_318 -> max(
+            0.0018 * 1000.0 * hMm,
+            aci318.minimumTensionSteelAreaMm2(concrete.fckMpa, steel.fykMpa, 1000.0, dMm)
+        )
+    }
+
+    private fun flexAreaForWidthMm(
+        code: DesignCodeStandard,
+        concrete: ConcreteClass,
+        steel: SteelGrade,
+        momentKnM: Double,
+        widthMm: Double,
+        dMm: Double
+    ): Double = when (code) {
+        DesignCodeStandard.EUROCODE_2 -> eurocode2.designRectangularFlexure(
+            concrete = concrete,
+            steel = steel,
+            momentKnM = momentKnM,
+            widthMm = widthMm,
+            effectiveDepthMm = dMm
+        ).finalTensionSteelMm2
+
+        DesignCodeStandard.BS_8110 -> bs8110.designRectangularFlexure(
+            concrete = concrete,
+            steel = steel,
+            momentKnM = momentKnM,
+            widthMm = widthMm,
+            effectiveDepthMm = dMm
+        ).finalTensionSteelMm2
+
+        DesignCodeStandard.ACI_318 -> aci318.designRectangularFlexure(
+            concrete = concrete,
+            steel = steel,
+            factoredMomentKnM = momentKnM,
+            widthMm = widthMm,
+            effectiveDepthMm = dMm
+        ).finalTensionSteelMm2
     }
 }
