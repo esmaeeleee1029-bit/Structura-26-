@@ -7,9 +7,26 @@ import kotlin.math.sqrt
 
 enum class SupportType {
     FREE,       // حر
-    PINNED,     // مفصلي (يمنع الحركة الرأسية فقط في تحليل الكمرة)
-    FIXED,      // وثيق (يمنع الحركة الرأسية والدوران)
-    ROLLER      // منزلق (يمنع الحركة الرأسية)
+    PINNED,     // مفصلي
+    FIXED,      // وثيق
+    ROLLER      // منزلق
+}
+
+enum class BeamType(val arabicName: String) {
+    SIMPLY_SUPPORTED("كمرة بسيطة"),
+    CONTINUOUS("كمرة مستمرة"),
+    CANTILEVER("كمرة كابولية"),
+    FIXED_ENDED("كمرة مقيدة الطرفين"),
+    OVERHANGING("كمرة ذات بروز")
+}
+
+enum class SlabType(val arabicName: String) {
+    ONE_WAY_SOLID("بلاطة مصمتة اتجاه واحد"),
+    TWO_WAY_SOLID("بلاطة مصمتة اتجاهين"),
+    FLAT_SLAB("بلاطة لا كمرية بسقوط"),
+    FLAT_PLATE("بلاطة مسطحة"),
+    RIBBED_HOLLOW_BLOCK("بلاطة هوردي / معصبة"),
+    WAFFLE_SLAB("بلاطة وافل (اتجاهين)")
 }
 
 data class BeamNode(
@@ -25,7 +42,7 @@ data class UniformLoadOnSpan(
 
 data class PointLoadOnSpan(
     val spanIndex: Int,
-    val pKn: Double,          // موجب للأسفل
+    val pKn: Double,              // موجب للأسفل
     val distanceFromStartM: Double // المسافة من بداية البحر (m)
 )
 
@@ -42,6 +59,7 @@ data class BeamSpanResult(
 )
 
 data class BeamAnalysisResult(
+    val beamType: BeamType,
     val nodeDisplacementsM: Map<Int, Double>,
     val nodeRotationsRad: Map<Int, Double>,
     val spanResults: List<BeamSpanResult>
@@ -70,9 +88,11 @@ data class SlabCellNode(
 )
 
 data class SlabAnalysisResult(
-    val isTwoWaySlab: Boolean,
+    val slabType: SlabType,
+    val isTwoWayBehavior: Boolean,
     val aspectRatioLyLx: Double,
     val suggestedMinThicknessMm: Double,
+    val ribOrToppingDetails: String,
     val shortSpanMomentFactor: Double,
     val longSpanMomentFactor: Double,
     val meshNodes: List<SlabCellNode>
@@ -91,9 +111,69 @@ data class FootingAnalysisResult(
 class StructuralAnalysisEngine {
 
     /**
-     * تحليل كمرة مستمرة بطول بحور متعددة بطريقة الصلابة المباشرة (2 DOF لكل عقدة: v, theta)
+     * توليد ركائز افتراضية للكمرات حسب نوع الكمرة إذا لم يحدد المستخدم ركائز مخصصة
      */
-    fun analyzeContinuousBeam(
+    fun defaultNodesForBeamType(
+        beamType: BeamType,
+        spanLengthsMeters: List<Double>
+    ): List<BeamNode> {
+        val cleanSpans = if (spanLengthsMeters.isEmpty()) listOf(5.0) else spanLengthsMeters.map { max(0.5, it) }
+        val nodes = mutableListOf<BeamNode>()
+        var currentX = 0.0
+
+        when (beamType) {
+            BeamType.CANTILEVER -> {
+                val l = cleanSpans.first()
+                nodes.add(BeamNode(0, 0.0, SupportType.FIXED))
+                nodes.add(BeamNode(1, l, SupportType.FREE))
+            }
+
+            BeamType.SIMPLY_SUPPORTED -> {
+                val l = cleanSpans.first()
+                nodes.add(BeamNode(0, 0.0, SupportType.PINNED))
+                nodes.add(BeamNode(1, l, SupportType.ROLLER))
+            }
+
+            BeamType.FIXED_ENDED -> {
+                val l = cleanSpans.first()
+                nodes.add(BeamNode(0, 0.0, SupportType.FIXED))
+                nodes.add(BeamNode(1, l, SupportType.FIXED))
+            }
+
+            BeamType.CONTINUOUS -> {
+                nodes.add(BeamNode(0, 0.0, SupportType.PINNED))
+                for (i in cleanSpans.indices) {
+                    currentX += cleanSpans[i]
+                    val support = if (i == cleanSpans.lastIndex) SupportType.ROLLER else SupportType.ROLLER
+                    nodes.add(BeamNode(i + 1, currentX, support))
+                }
+            }
+
+            BeamType.OVERHANGING -> {
+                // إذا أعطى المستخدم بحرين: الأول بين ركيزتين والثاني بروز حر؛ وإلا نقسم بحراً واحداً إلى 80% رئيسي و20% بروز
+                if (cleanSpans.size >= 2) {
+                    nodes.add(BeamNode(0, 0.0, SupportType.PINNED))
+                    currentX += cleanSpans[0]
+                    nodes.add(BeamNode(1, currentX, SupportType.ROLLER))
+                    currentX += cleanSpans[1]
+                    nodes.add(BeamNode(2, currentX, SupportType.FREE))
+                } else {
+                    val totalL = cleanSpans.first()
+                    val mainL = totalL * 0.8
+                    nodes.add(BeamNode(0, 0.0, SupportType.PINNED))
+                    nodes.add(BeamNode(1, mainL, SupportType.ROLLER))
+                    nodes.add(BeamNode(2, totalL, SupportType.FREE))
+                }
+            }
+        }
+        return nodes
+    }
+
+    /**
+     * تحليل كمرة (بسيطة، مستمرة، كابولية، مقيدة الطرفين، أو ذات بروز) بطريقة الصلابة المباشرة
+     */
+    fun analyzeBeam(
+        beamType: BeamType,
         nodes: List<BeamNode>,
         eGpa: Double,
         inertiaMm4: Double,
@@ -104,6 +184,7 @@ class StructuralAnalysisEngine {
         val nNodes = sortedNodes.size
         if (nNodes < 2) {
             return BeamAnalysisResult(
+                beamType = beamType,
                 nodeDisplacementsM = emptyMap(),
                 nodeRotationsRad = emptyMap(),
                 spanResults = emptyList()
@@ -291,6 +372,7 @@ class StructuralAnalysisEngine {
         val rotMap = sortedNodes.mapIndexed { idx, node -> node.id to uGlobal[2 * idx + 1] }.toMap()
 
         return BeamAnalysisResult(
+            beamType = beamType,
             nodeDisplacementsM = dispMap,
             nodeRotationsRad = rotMap,
             spanResults = spanResults
@@ -314,7 +396,6 @@ class StructuralAnalysisEngine {
         val b = max(50.0, widthMm)
         val d = max(50.0, depthMm)
 
-        // نصف قطر القصور الذاتي i = sqrt(I / A) لمقطع مستطيل هو h / sqrt(12) تقريباً
         val radiusOfGyrationMm = d / sqrt(12.0)
         val l0Mm = k * hMm
         val slenderness = l0Mm / max(1.0, radiusOfGyrationMm)
@@ -336,9 +417,10 @@ class StructuralAnalysisEngine {
     }
 
     /**
-     * تحليل بلاطة وتحديد كونها اتجاه واحد أو اتجاهين وتوليد شبكة (Mesh) أولية
+     * تحليل بلاطة بمختلف أنواعها وتوليد شبكة (Mesh) أولية
      */
     fun analyzeSlab(
+        slabType: SlabType = SlabType.TWO_WAY_SOLID,
         lxMeters: Double,
         lyMeters: Double,
         supportCondition: SlabSupportCondition = SlabSupportCondition.SIMPLY_SUPPORTED,
@@ -348,31 +430,86 @@ class StructuralAnalysisEngine {
         val shortSpanM = max(0.5, min(lxMeters, lyMeters))
         val longSpanM = max(shortSpanM, max(lxMeters, lyMeters))
         val aspectRatio = longSpanM / shortSpanM
-        val isTwoWay = aspectRatio <= 2.0
 
-        val baseFactor = when (supportCondition) {
+        val supportFactor = when (supportCondition) {
             SlabSupportCondition.SIMPLY_SUPPORTED -> 1.0
             SlabSupportCondition.CONTINUOUS_ONE_EDGE -> 0.85
             SlabSupportCondition.CONTINUOUS_TWO_EDGES -> 0.75
             SlabSupportCondition.CANTILEVER -> 2.0
         }
 
-        val minThicknessMm = if (isTwoWay) {
-            max(100.0, (shortSpanM * 1000.0 / 35.0) * baseFactor)
-        } else {
-            max(110.0, (shortSpanM * 1000.0 / 28.0) * baseFactor)
-        }
+        val isTwoWayBehavior: Boolean
+        val minThicknessMm: Double
+        val shortMomentFactor: Double
+        val longMomentFactor: Double
+        val detailsText: String
 
-        val shortMomentFactor = if (isTwoWay) {
-            (1.0 / (8.0 + 4.0 * aspectRatio.pow(2))).coerceIn(0.03, 0.125)
-        } else {
-            1.0 / 8.0
-        }
+        when (slabType) {
+            SlabType.ONE_WAY_SOLID -> {
+                isTwoWayBehavior = false
+                minThicknessMm = max(110.0, (shortSpanM * 1000.0 / 28.0) * supportFactor)
+                shortMomentFactor = 1.0 / 8.0
+                longMomentFactor = 0.0
+                detailsText = "بلاطة مصمتة أحادية الاتجاه (توزيع الحمل نحو الكمرات الرئيسية)"
+            }
 
-        val longMomentFactor = if (isTwoWay) {
-            (shortMomentFactor / aspectRatio.pow(2)).coerceAtLeast(0.01)
-        } else {
-            0.0
+            SlabType.TWO_WAY_SOLID -> {
+                isTwoWayBehavior = aspectRatio <= 2.0
+                minThicknessMm = if (isTwoWayBehavior) {
+                    max(110.0, (shortSpanM * 1000.0 / 35.0) * supportFactor)
+                } else {
+                    max(120.0, (shortSpanM * 1000.0 / 28.0) * supportFactor)
+                }
+                shortMomentFactor = if (isTwoWayBehavior) {
+                    (1.0 / (8.0 + 4.0 * aspectRatio.pow(2))).coerceIn(0.03, 0.125)
+                } else {
+                    1.0 / 8.0
+                }
+                longMomentFactor = if (isTwoWayBehavior) {
+                    (shortMomentFactor / aspectRatio.pow(2)).coerceAtLeast(0.01)
+                } else {
+                    0.0
+                }
+                detailsText = if (isTwoWayBehavior) {
+                    "بلاطة مصمتة اتجاهين (ly/lx <= 2.0)"
+                } else {
+                    "نسبة الطول للعرض > 2.0 فتعمل عملياً كاتجاه واحد"
+                }
+            }
+
+            SlabType.FLAT_SLAB -> {
+                isTwoWayBehavior = true
+                minThicknessMm = max(160.0, (longSpanM * 1000.0 / 32.0) * supportFactor)
+                shortMomentFactor = 0.086
+                longMomentFactor = 0.075
+                detailsText = "بلاطة لا كمرية بسقوط/تيجان لتحسين مقاومة القص الثاقب"
+            }
+
+            SlabType.FLAT_PLATE -> {
+                isTwoWayBehavior = true
+                minThicknessMm = max(180.0, (longSpanM * 1000.0 / 30.0) * supportFactor)
+                shortMomentFactor = 0.086
+                longMomentFactor = 0.086
+                detailsText = "بلاطة مسطحة بدون سقوط أو كمرات داخلية"
+            }
+
+            SlabType.RIBBED_HOLLOW_BLOCK -> {
+                isTwoWayBehavior = false
+                val totalDepth = max(200.0, (shortSpanM * 1000.0 / 22.0) * supportFactor)
+                minThicknessMm = totalDepth
+                shortMomentFactor = 1.0 / 10.0
+                longMomentFactor = 0.0
+                detailsText = "بلاطة هوردي (أعصاب + بلوكات مفرغة + طبقة ضغط علوية ~50-70mm)"
+            }
+
+            SlabType.WAFFLE_SLAB -> {
+                isTwoWayBehavior = true
+                val totalDepth = max(240.0, (longSpanM * 1000.0 / 26.0) * supportFactor)
+                minThicknessMm = totalDepth
+                shortMomentFactor = 0.075
+                longMomentFactor = 0.065
+                detailsText = "بلاطة وافل معصبة في اتجاهين للبحور الواسعة"
+            }
         }
 
         val rows = max(1, meshRows)
@@ -393,9 +530,11 @@ class StructuralAnalysisEngine {
         }
 
         return SlabAnalysisResult(
-            isTwoWaySlab = isTwoWay,
+            slabType = slabType,
+            isTwoWayBehavior = isTwoWayBehavior,
             aspectRatioLyLx = aspectRatio,
             suggestedMinThicknessMm = minThicknessMm,
+            ribOrToppingDetails = detailsText,
             shortSpanMomentFactor = shortMomentFactor,
             longSpanMomentFactor = longMomentFactor,
             meshNodes = mesh
@@ -418,7 +557,6 @@ class StructuralAnalysisEngine {
         val nKn = max(0.0, axialLoadKn)
         val mKnM = kotlin.math.abs(momentKnM)
 
-        // تقدير مساحة مبدئية شاملة لوزن القاعدة والردم (~15% إضافي)
         val reqArea = max(0.64, (nKn * 1.15) / qAllow)
         val ratio = max(0.5, aspectRatio)
         val lengthM = sqrt(reqArea * ratio)
@@ -434,13 +572,12 @@ class StructuralAnalysisEngine {
         val qMin = avgPressureKpa - bendingStressKpa
         val isSafe = qMax <= qAllow
 
-        // القص الثاقب على محيط حرج يبعد d/2 من وجه العمود
         val dM = max(0.15, (footingThicknessMm - 60.0) / 1000.0)
         val colWidthM = max(0.2, columnWidthMm / 1000.0)
         val colDepthM = max(0.2, columnDepthMm / 1000.0)
         val punchAreaM2 = (colWidthM + dM) * (colDepthM + dM)
         val netSoilPressureKpa = max(0.0, qMax)
-        val punchingShearKn = max(0.0, nKn - (netSoilPressureKpa * punchAreaM2))
+              val punchingShearKn = max(0.0, nKn - (netSoilPressureKpa * punchAreaM2))
 
         return FootingAnalysisResult(
             requiredAreaM2 = reqArea,
