@@ -69,15 +69,46 @@ fun StructuraTabbedWorkspace() {
     var selectedBeamType by remember { mutableStateOf(BeamType.CONTINUOUS) }
     var selectedSlabType by remember { mutableStateOf(SlabType.RIBBED_HOLLOW_BLOCK) }
 
+    // مدخلات الكمرات
     var spanLengthInput by remember { mutableStateOf("6.0") }
     var loadKnPerMInput by remember { mutableStateOf("28.0") }
     var beamWidthMmInput by remember { mutableStateOf("300") }
     var beamEffDepthMmInput by remember { mutableStateOf("450") }
 
+    // مدخلات الأعمدة
+    var colHeightMInput by remember { mutableStateOf("3.6") }
+    var colEffectiveFactorKInput by remember { mutableStateOf("1.0") }
+    var colWidthMmInput by remember { mutableStateOf("350") }
+    var colDepthMmInput by remember { mutableStateOf("350") }
+    var colAxialKnInput by remember { mutableStateOf("850.0") }
+    var colMomentKnMInput by remember { mutableStateOf("65.0") }
+
+    // مدخلات الأساسات المنفصلة
+    var footingAxialKnInput by remember { mutableStateOf("850.0") }
+    var footingMomentKnMInput by remember { mutableStateOf("45.0") }
+    var soilBearingKpaInput by remember { mutableStateOf("150.0") }
+    var footingThicknessMmInput by remember { mutableStateOf("500") }
+    var footingColWidthMmInput by remember { mutableStateOf("350") }
+    var footingColDepthMmInput by remember { mutableStateOf("350") }
+
     val spanLengthM = spanLengthInput.toDoubleOrNull()?.coerceAtLeast(1.0) ?: 6.0
     val loadKnPerM = loadKnPerMInput.toDoubleOrNull()?.coerceAtLeast(1.0) ?: 28.0
     val beamWidthMm = beamWidthMmInput.toDoubleOrNull()?.coerceAtLeast(150.0) ?: 300.0
     val beamEffDepthMm = beamEffDepthMmInput.toDoubleOrNull()?.coerceAtLeast(150.0) ?: 450.0
+
+    val colHeightM = colHeightMInput.toDoubleOrNull()?.coerceAtLeast(1.0) ?: 3.6
+    val colK = colEffectiveFactorKInput.toDoubleOrNull()?.coerceAtLeast(0.5) ?: 1.0
+    val colWidthMm = colWidthMmInput.toDoubleOrNull()?.coerceAtLeast(150.0) ?: 350.0
+    val colDepthMm = colDepthMmInput.toDoubleOrNull()?.coerceAtLeast(150.0) ?: 350.0
+    val colAxialKn = colAxialKnInput.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 850.0
+    val colMomentKnM = colMomentKnMInput.toDoubleOrNull() ?: 65.0
+
+    val footingAxialKn = footingAxialKnInput.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 850.0
+    val footingMomentKnM = footingMomentKnMInput.toDoubleOrNull() ?: 45.0
+    val soilBearingKpa = soilBearingKpaInput.toDoubleOrNull()?.coerceAtLeast(30.0) ?: 150.0
+    val footingThicknessMm = footingThicknessMmInput.toDoubleOrNull()?.coerceAtLeast(250.0) ?: 500.0
+    val footingColWidthMm = footingColWidthMmInput.toDoubleOrNull()?.coerceAtLeast(150.0) ?: 350.0
+    val footingColDepthMm = footingColDepthMmInput.toDoubleOrNull()?.coerceAtLeast(150.0) ?: 350.0
 
     val concrete = EurocodePresets.concreteClasses.firstOrNull { it.codeName == "C25/30" }
         ?: EurocodePresets.concreteClasses.first()
@@ -265,158 +296,110 @@ fun StructuraTabbedWorkspace() {
             }
 
             StructuralElementTab.COLUMNS -> {
-                val columnAnalysis = remember(concrete) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = colHeightMInput,
+                        onValueChange = { colHeightMInput = it },
+                        label = { Text("الارتفاع (m)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = colEffectiveFactorKInput,
+                        onValueChange = { colEffectiveFactorKInput = it },
+                        label = { Text("معامل الطول k") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = colWidthMmInput,
+                        onValueChange = { colWidthMmInput = it },
+                        label = { Text("العرض b (mm)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = colDepthMmInput,
+                        onValueChange = { colDepthMmInput = it },
+                        label = { Text("العمق h (mm)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = colAxialKnInput,
+                        onValueChange = { colAxialKnInput = it },
+                        label = { Text("الحمل المحوري (kN)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = colMomentKnMInput,
+                        onValueChange = { colMomentKnMInput = it },
+                        label = { Text("العزم (kN.m)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                val colEffDepthMm = (colDepthMm - 50.0).coerceAtLeast(100.0)
+                val columnAnalysis = remember(
+                    concrete, colHeightM, colK, colWidthMm, colDepthMm, colAxialKn, colMomentKnM
+                ) {
                     analysisEngine.analyzeColumn(
-                        heightM = 3.6,
-                        effectiveLengthFactorK = 1.0,
-                        widthMm = 350.0,
-                        depthMm = 350.0,
-                        axialForceKn = 850.0,
-                        appliedMomentKnM = 65.0,
+                        heightM = colHeightM,
+                        effectiveLengthFactorK = colK,
+                        widthMm = colWidthMm,
+                        depthMm = colDepthMm,
+                        axialForceKn = colAxialKn,
+                        appliedMomentKnM = colMomentKnM,
                         eGpa = concrete.modulusElasticityGpa
                     )
                 }
-                val columnDesign = remember(selectedCode, columnAnalysis, concrete, steel) {
+                val columnDesign = remember(selectedCode, columnAnalysis, concrete, steel, colWidthMm, colEffDepthMm) {
                     designBridge.designColumnFlexureFromAnalysis(
                         code = selectedCode,
                         columnAnalysis = columnAnalysis,
                         concrete = concrete,
                         steel = steel,
-                        widthMm = 350.0,
-                        effectiveDepthMm = 300.0
+                        widthMm = colWidthMm,
+                        effectiveDepthMm = colEffDepthMm
                     )
                 }
-                val columnBars = remember(columnDesign) {
+                val columnBars = remember(columnDesign, colWidthMm) {
                     rebarEngine.selectBarsForMember(
                         requiredAreaMm2 = columnDesign.governingFlexuralSteelMm2,
                         preferredDiameterMm = 16,
                         minBars = 4,
-                        elementWidthMm = 350.0
+                        elementWidthMm = colWidthMm
                     )
                 }
-                val columnLinks = remember(selectedCode, steel, columnDesign) {
+                val columnLinks = remember(selectedCode, steel, columnDesign, colHeightM, colWidthMm, colEffDepthMm) {
                     shearLinkCalculator.calculateLinkSpacing(
                         code = selectedCode,
                         steel = steel,
-                        shearForceKn = columnDesign.designMomentKnM / 3.6,
+                        shearForceKn = columnDesign.designMomentKnM / colHeightM,
                         concreteShearCapacityKn = 90.0,
-                        widthMm = 350.0,
-                        effectiveDepthMm = 300.0,
+                        widthMm = colWidthMm,
+                        effectiveDepthMm = colEffDepthMm,
                         linkDiameterMm = 8,
                         numberOfLegs = 2,
                         linksRequiredByCode = true
                     )
                 }
 
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("نتائج العمود (350×350 mm، ارتفاع 3.6 m)", style = MaterialTheme.typography.titleMedium)
-                        Text("نسبة النحافة: ${"%.1f".format(columnDesign.slendernessRatio)} | نحيف: ${if (columnDesign.isSlender) "نعم" else "لا"}")
-                        Text("معامل التكبير: ${"%.2f".format(columnDesign.momentMagnifier)} | العزم التصميمي: ${"%.1f".format(columnDesign.designMomentKnM)} kN.m")
-                        Text("التسليح الطولي: ${columnBars.summaryText}")
-                        Text("الكانات: ${columnLinks.summaryText}")
-                    }
-                }
-            }
-
-            StructuralElementTab.SLABS -> {
-                Text("نوع البلاطة:", style = MaterialTheme.typography.titleMedium)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SlabType.entries.forEach { sType ->
-                        val isSelected = sType == selectedSlabType
-                        Button(
-                            onClick = { selectedSlabType = sType },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        ) {
-                            Text(sType.arabicName)
-                        }
-                    }
-                }
-
-                val slabAnalysis = remember(selectedSlabType, spanLengthM) {
-                    analysisEngine.analyzeSlab(
-                        slabType = selectedSlabType,
-                        lxMeters = spanLengthM.coerceAtMost(6.0),
-                        lyMeters = (spanLengthM * 1.3).coerceAtMost(8.0),
-                        supportCondition = SlabSupportCondition.CONTINUOUS_ONE_EDGE,
-                        meshRows = 4,
-                        meshCols = 4
-                    )
-                }
-                val slabDesign = remember(selectedCode, slabAnalysis, concrete, steel, loadKnPerM, spanLengthM) {
-                    designBridge.designSlabFromAnalysis(
-                        code = selectedCode,
-                        slabAnalysis = slabAnalysis,
-                        concrete = concrete,
-                        steel = steel,
-                        factoredLoadKnPerM2 = (loadKnPerM / 4.5).coerceAtLeast(6.0),
-                        shortSpanMeters = spanLengthM.coerceAtMost(6.0)
-                    )
-                }
-                val slabShortSpacing = remember(slabDesign) {
-                    rebarEngine.selectSpacingPerMeter(
-                        requiredAreaMm2PerM = slabDesign.shortDirectionSteelMm2PerM,
-                        barDiameterMm = 12
-                    )
-                }
-                val slabLongSpacing = remember(slabDesign) {
-                    rebarEngine.selectSpacingPerMeter(
-                        requiredAreaMm2PerM = slabDesign.longDirectionSteelMm2PerM,
-                        barDiameterMm = 10
-                    )
-                }
-
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("نتائج البلاطة: ${slabAnalysis.slabType.arabicName}", style = MaterialTheme.typography.titleMedium)
-                        Text(slabAnalysis.ribOrToppingDetails)
-                        Text("السماكة المقترحة: ${"%.0f".format(slabDesign.slabThicknessMm)} mm | نسبة ly/lx: ${"%.2f".format(slabAnalysis.aspectRatioLyLx)}")
-                        Text("تسليح الاتجاه القصير: ${slabShortSpacing.summaryText}")
-                        Text("تسليح الاتجاه الطويل: ${slabLongSpacing.summaryText}")
-                        Text("عدد عُقد الشبكة (Mesh): ${slabAnalysis.meshNodes.size}")
-                    }
-                }
-            }
-
-            StructuralElementTab.FOOTINGS -> {
-                val footingAnalysis = remember {
-                    analysisEngine.analyzeIsolatedFooting(
-                        axialLoadKn = 850.0,
-                        momentKnM = 45.0,
-                        allowableSoilBearingKpa = 150.0,
-                                                footingThicknessMm = 500.0,
-                        columnWidthMm = 350.0,
-                        columnDepthMm = 350.0
-                    )
-                }
-                val footingLongBars = remember(footingDesign, footingAnalysis) {
-                    rebarEngine.selectBarsForMember(
-                        requiredAreaMm2 = footingDesign.longitudinalSteelMm2,
-                        preferredDiameterMm = 16,
-                        minBars = 5,
-                        elementWidthMm = footingAnalysis.providedWidthM * 1000.0,
-                        coverMm = 50.0
-                    )
-                }
-                val footingTransBars = remember(footingDesign, footingAnalysis) {
-                    rebarEngine.selectBarsForMember(
-                        requiredAreaMm2 = footingDesign.transverseSteelMm2,
-                        preferredDiameterMm = 16,
-                        minBars = 5,
-                        elementWidthMm = footingAnalysis.providedLengthM * 1000.0,
-                        coverMm = 50.0
-                    )
-                }
-
-                Card(modifier = Modifier.fillMaxWidth()) {
+                                Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("نتائج القاعدة المنفصلة", style = MaterialTheme.typography.titleMedium)
                         Text("الأبعاد: ${"%.2f".format(footingAnalysis.providedLengthM)}m × ${"%.2f".format(footingAnalysis.providedWidthM)}m × ${"%.0f".format(footingDesign.footingThicknessMm)}mm")
