@@ -1,7 +1,9 @@
 package com.structura.app.domain.analysis
 
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sqrt
 
 enum class SupportType {
     FREE,       // حر
@@ -45,12 +47,51 @@ data class BeamAnalysisResult(
     val spanResults: List<BeamSpanResult>
 )
 
+data class ColumnAnalysisResult(
+    val slendernessRatio: Double,
+    val isSlender: Boolean,
+    val momentMagnifier: Double,
+    val designAxialForceKn: Double,
+    val designMomentKnM: Double
+)
+
+enum class SlabSupportCondition {
+    SIMPLY_SUPPORTED,
+    CONTINUOUS_ONE_EDGE,
+    CONTINUOUS_TWO_EDGES,
+    CANTILEVER
+}
+
+data class SlabCellNode(
+    val row: Int,
+    val col: Int,
+    val xM: Double,
+    val yM: Double
+)
+
+data class SlabAnalysisResult(
+    val isTwoWaySlab: Boolean,
+    val aspectRatioLyLx: Double,
+    val suggestedMinThicknessMm: Double,
+    val shortSpanMomentFactor: Double,
+    val longSpanMomentFactor: Double,
+    val meshNodes: List<SlabCellNode>
+)
+
+data class FootingAnalysisResult(
+    val requiredAreaM2: Double,
+    val providedLengthM: Double,
+    val providedWidthM: Double,
+    val maxSoilPressureKpa: Double,
+    val minSoilPressureKpa: Double,
+    val isSoilBearingSafe: Boolean,
+    val punchingShearForceKn: Double
+)
+
 class StructuralAnalysisEngine {
 
     /**
      * تحليل كمرة مستمرة بطول بحور متعددة بطريقة الصلابة المباشرة (2 DOF لكل عقدة: v, theta)
-     * eGpa: معامل المرونة للخرسانة أو المادة (GPa)
-     * inertiaMm4: عزم القصور الذاتي للمقطع I (mm^4)
      */
     fun analyzeContinuousBeam(
         nodes: List<BeamNode>,
@@ -69,9 +110,7 @@ class StructuralAnalysisEngine {
             )
         }
 
-        // تحويل E من GPa إلى kN/m^2: 1 GPa = 10^6 kN/m^2
         val eKnM2 = max(0.001, eGpa) * 1_000_000.0
-        // تحويل I من mm^4 إلى m^4: 1 mm^4 = 10^-12 m^4
         val iM4 = max(1e-9, inertiaMm4 * 1e-12)
         val ei = eKnM2 * iM4
 
@@ -113,7 +152,6 @@ class StructuralAnalysisEngine {
                 }
             }
 
-            // حساب ردود الأفعال والعزوم المثبتة (Fixed-End Forces) للحمل الموزع والمركز
             var fev1 = 0.0
             var fem1 = 0.0
             var fev2 = 0.0
@@ -139,7 +177,6 @@ class StructuralAnalysisEngine {
                 }
             }
 
-            // إضافة القوى المكافئة للعُقد (مع عكس الإشارة إلى الطرف الأيمن للمعادلة K*u = F)
             fEquivalent[dofs[0]] -= fev1
             fEquivalent[dofs[1]] -= fem1
             fEquivalent[dofs[2]] -= fev2
@@ -148,17 +185,16 @@ class StructuralAnalysisEngine {
             spans.add(SpanGeom(s, s, s + 1, l, fev1, fem1, fev2, fem2))
         }
 
-        // تحديد درجات الحرية المقيدة (Restrained DOFs)
         val restrained = BooleanArray(dofCount)
         for (i in 0 until nNodes) {
             when (sortedNodes[i].supportType) {
                 SupportType.FREE -> Unit
                 SupportType.PINNED, SupportType.ROLLER -> {
-                    restrained[2 * i] = true // منع الإزاحة الرأسية v
+                    restrained[2 * i] = true
                 }
                 SupportType.FIXED -> {
-                    restrained[2 * i] = true     // منع الإزاحة الرأسية v
-                    restrained[2 * i + 1] = true // منع الدوران theta
+                    restrained[2 * i] = true
+                    restrained[2 * i + 1] = true
                 }
             }
         }
@@ -186,7 +222,6 @@ class StructuralAnalysisEngine {
             }
         }
 
-        // استخراج القوى الداخلية وعزوم الانحناء لكل بحر
         val spanResults = spans.map { span ->
             val l = span.lengthM
             val k11 = 12.0 * ei / l.pow(3)
@@ -224,11 +259,10 @@ class StructuralAnalysisEngine {
             }
 
             val vLeft = memberForces[0]
-            val mLeft = -memberForces[1] // عزم الانحناء الداخلي عند البداية (بالـ kN.m)
+            val mLeft = -memberForces[1]
             val vRight = -memberForces[2]
             val mRight = memberForces[3]
 
-            // تقدير أقصى عزم موجب تقريبي داخل البحر تحت حمل موزع مكافئ
             val wEquivalent = uniformLoads.filter { it.spanIndex == span.index }.sumOf { it.wKnPerM }
             val midSpanMoment = if (wEquivalent != 0.0) {
                 val mAvgSupport = 0.5 * (kotlin.math.abs(mLeft) + kotlin.math.abs(mRight))
@@ -260,6 +294,162 @@ class StructuralAnalysisEngine {
             nodeDisplacementsM = dispMap,
             nodeRotationsRad = rotMap,
             spanResults = spanResults
+        )
+    }
+
+    /**
+     * تحليل عمود خرساني وتقدير النحافة وتكبير العزم التقريبي (P-Delta)
+     */
+    fun analyzeColumn(
+        heightM: Double,
+        effectiveLengthFactorK: Double,
+        widthMm: Double,
+        depthMm: Double,
+        axialForceKn: Double,
+        appliedMomentKnM: Double,
+        eGpa: Double
+    ): ColumnAnalysisResult {
+        val hMm = max(100.0, heightM * 1000.0)
+        val k = max(0.5, effectiveLengthFactorK)
+        val b = max(50.0, widthMm)
+        val d = max(50.0, depthMm)
+
+        // نصف قطر القصور الذاتي i = sqrt(I / A) لمقطع مستطيل هو h / sqrt(12) تقريباً
+        val radiusOfGyrationMm = d / sqrt(12.0)
+        val l0Mm = k * hMm
+        val slenderness = l0Mm / max(1.0, radiusOfGyrationMm)
+
+        val isSlender = slenderness > 34.0
+        val eiKnM2 = max(0.001, eGpa) * 1_000_000.0 * ((b * d.pow(3) / 12.0) * 1e-12)
+        val bucklingLoadPeKn = (kotlin.math.PI.pow(2) * eiKnM2) / max(0.01, (l0Mm / 1000.0).pow(2))
+
+        val denominator = max(0.2, 1.0 - (max(0.0, axialForceKn) / max(1.0, bucklingLoadPeKn)))
+        val magnifier = if (isSlender) max(1.0, 1.0 / denominator) else 1.0
+
+        return ColumnAnalysisResult(
+            slendernessRatio = slenderness,
+            isSlender = isSlender,
+            momentMagnifier = magnifier,
+            designAxialForceKn = axialForceKn,
+            designMomentKnM = appliedMomentKnM * magnifier
+        )
+    }
+
+    /**
+     * تحليل بلاطة وتحديد كونها اتجاه واحد أو اتجاهين وتوليد شبكة (Mesh) أولية
+     */
+    fun analyzeSlab(
+        lxMeters: Double,
+        lyMeters: Double,
+        supportCondition: SlabSupportCondition = SlabSupportCondition.SIMPLY_SUPPORTED,
+        meshRows: Int = 4,
+        meshCols: Int = 4
+    ): SlabAnalysisResult {
+        val shortSpanM = max(0.5, min(lxMeters, lyMeters))
+        val longSpanM = max(shortSpanM, max(lxMeters, lyMeters))
+        val aspectRatio = longSpanM / shortSpanM
+        val isTwoWay = aspectRatio <= 2.0
+
+        val baseFactor = when (supportCondition) {
+            SlabSupportCondition.SIMPLY_SUPPORTED -> 1.0
+            SlabSupportCondition.CONTINUOUS_ONE_EDGE -> 0.85
+            SlabSupportCondition.CONTINUOUS_TWO_EDGES -> 0.75
+            SlabSupportCondition.CANTILEVER -> 2.0
+        }
+
+        val minThicknessMm = if (isTwoWay) {
+            max(100.0, (shortSpanM * 1000.0 / 35.0) * baseFactor)
+        } else {
+            max(110.0, (shortSpanM * 1000.0 / 28.0) * baseFactor)
+        }
+
+        val shortMomentFactor = if (isTwoWay) {
+            (1.0 / (8.0 + 4.0 * aspectRatio.pow(2))).coerceIn(0.03, 0.125)
+        } else {
+            1.0 / 8.0
+        }
+
+        val longMomentFactor = if (isTwoWay) {
+            (shortMomentFactor / aspectRatio.pow(2)).coerceAtLeast(0.01)
+        } else {
+            0.0
+        }
+
+        val rows = max(1, meshRows)
+        val cols = max(1, meshCols)
+        val mesh = buildList {
+            for (r in 0..rows) {
+                for (c in 0..cols) {
+                    add(
+                        SlabCellNode(
+                            row = r,
+                            col = c,
+                            xM = (lxMeters * c) / cols,
+                            yM = (lyMeters * r) / rows
+                        )
+                    )
+                }
+            }
+        }
+
+        return SlabAnalysisResult(
+            isTwoWaySlab = isTwoWay,
+            aspectRatioLyLx = aspectRatio,
+            suggestedMinThicknessMm = minThicknessMm,
+            shortSpanMomentFactor = shortMomentFactor,
+            longSpanMomentFactor = longMomentFactor,
+            meshNodes = mesh
+        )
+    }
+
+    /**
+     * تحليل قاعدة منفصلة وحساب إجهادات التربة والقص الثاقب التقريبي
+     */
+    fun analyzeIsolatedFooting(
+        axialLoadKn: Double,
+        momentKnM: Double,
+        allowableSoilBearingKpa: Double,
+        footingThicknessMm: Double,
+        columnWidthMm: Double,
+        columnDepthMm: Double,
+        aspectRatio: Double = 1.0
+    ): FootingAnalysisResult {
+        val qAllow = max(20.0, allowableSoilBearingKpa)
+        val nKn = max(0.0, axialLoadKn)
+        val mKnM = kotlin.math.abs(momentKnM)
+
+        // تقدير مساحة مبدئية شاملة لوزن القاعدة والردم (~15% إضافي)
+        val reqArea = max(0.64, (nKn * 1.15) / qAllow)
+        val ratio = max(0.5, aspectRatio)
+        val lengthM = sqrt(reqArea * ratio)
+        val widthM = reqArea / lengthM
+
+        val areaM2 = lengthM * widthM
+        val sectionModulusM3 = (widthM * lengthM.pow(2)) / 6.0
+
+        val avgPressureKpa = nKn / areaM2
+        val bendingStressKpa = if (sectionModulusM3 > 0.0) mKnM / sectionModulusM3 else 0.0
+
+        val qMax = avgPressureKpa + bendingStressKpa
+        val qMin = avgPressureKpa - bendingStressKpa
+        val isSafe = qMax <= qAllow
+
+        // القص الثاقب على محيط حرج يبعد d/2 من وجه العمود
+        val dM = max(0.15, (footingThicknessMm - 60.0) / 1000.0)
+        val colWidthM = max(0.2, columnWidthMm / 1000.0)
+        val colDepthM = max(0.2, columnDepthMm / 1000.0)
+        val punchAreaM2 = (colWidthM + dM) * (colDepthM + dM)
+        val netSoilPressureKpa = max(0.0, qMax)
+        val punchingShearKn = max(0.0, nKn - (netSoilPressureKpa * punchAreaM2))
+
+        return FootingAnalysisResult(
+            requiredAreaM2 = reqArea,
+            providedLengthM = lengthM,
+            providedWidthM = widthM,
+            maxSoilPressureKpa = qMax,
+            minSoilPressureKpa = qMin,
+            isSoilBearingSafe = isSafe,
+            punchingShearForceKn = punchingShearKn
         )
     }
 
